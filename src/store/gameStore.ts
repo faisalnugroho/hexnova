@@ -8,6 +8,8 @@ import {
 import { generateTray, canPlacePiece, hasValidMoves, getValidPlacements } from '../engine/pieces';
 import type { MatchGroup } from '../engine/matching';
 import { scanForMatches, calculateScore } from '../engine/matching';
+import { ReplayManager } from '../engine/replay';
+import type { GameReplay } from '../engine/replay';
 
 const BOARD_RADIUS = 6;
 const TRAY_SIZE = 3;
@@ -46,6 +48,9 @@ export interface GameStore {
   floatingTexts: FloatingText[];
   isMuted: boolean;
   showGameOver: boolean;
+  // Replay system
+  replayManager: ReplayManager;
+  activeReplay: GameReplay | null;
 
   // Actions
   initGame: () => void;
@@ -61,6 +66,7 @@ export interface GameStore {
   clearFloatingTexts: () => void;
   dismissGameOver: () => void;
   checkGameOver: () => void;
+  getReplay: () => GameReplay | null;
 }
 
 export const useGameStore = create<GameStore>((set, get) => ({
@@ -81,6 +87,8 @@ export const useGameStore = create<GameStore>((set, get) => ({
   floatingTexts: [],
   isMuted: false,
   showGameOver: false,
+  replayManager: new ReplayManager(BOARD_RADIUS, TRAY_SIZE),
+  activeReplay: null,
 
   initGame: () => {
     const saved = loadGame();
@@ -104,6 +112,8 @@ export const useGameStore = create<GameStore>((set, get) => ({
     } else {
       const board = generateBoard(BOARD_RADIUS);
       const tray = generateTray(TRAY_SIZE);
+      const replayManager = state.replayManager;
+      replayManager.startRecording(board.cells);
       set({
         board,
         tray,
@@ -118,6 +128,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         hoveredHex: null,
         animationQueue: [],
         showGameOver: false,
+        activeReplay: null,
       });
     }
   },
@@ -127,6 +138,9 @@ export const useGameStore = create<GameStore>((set, get) => ({
     if (state.phase !== 'playing') return;
 
     if (!canPlacePiece(state.board.cells, piece, hex)) return;
+
+    // Record move in replay
+    state.replayManager.recordMove(piece, hex, state.board.cells);
 
     // Place the piece
     const newCells = new Map(state.board.cells);
@@ -239,13 +253,25 @@ export const useGameStore = create<GameStore>((set, get) => ({
   checkGameOver: () => {
     const state = get();
     if (!hasValidMoves(state.board.cells, state.tray, BOARD_RADIUS)) {
+      // End replay recording
+      const replay = state.replayManager.endRecording(
+        state.score,
+        state.totalCleared,
+        state.maxCombo,
+        state.board.cells,
+      );
       set({
         phase: 'gameover',
         showGameOver: true,
         bestScore: Math.max(state.score, state.bestScore),
+        activeReplay: replay,
       });
       clearGame();
     }
+  },
+
+  getReplay: () => {
+    return get().activeReplay;
   },
 }));
 

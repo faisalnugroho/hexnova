@@ -1,12 +1,14 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useGameStore } from './store/gameStore';
 import HexBoard from './components/HexBoard';
 import PieceTray from './components/PieceTray';
 import GameUI from './components/GameUI';
 import GameOver from './components/GameOver';
+import TournamentPanel from './components/TournamentPanel';
 
 export default function App() {
-  const { initGame } = useGameStore();
+  const { initGame, activeReplay } = useGameStore();
+  const [showTournament, setShowTournament] = useState(false);
 
   useEffect(() => {
     initGame();
@@ -25,10 +27,23 @@ export default function App() {
       <div className="relative z-10 flex flex-col items-center min-h-screen px-3 py-4">
         {/* Header */}
         <header className="w-full max-w-[600px] mx-auto text-center mb-3">
-          <h1 className="text-3xl font-black tracking-tight bg-gradient-to-r from-cyan-400 via-fuchsia-400 to-violet-400 bg-clip-text text-transparent">
-            HEXNOVA
-          </h1>
-          <p className="text-white/20 text-xs mt-0.5">Place hex pieces • Match 5+ • Build combos</p>
+          <div className="flex items-center justify-between">
+            <div className="w-24" /> {/* spacer */}
+            <div>
+              <h1 className="text-3xl font-black tracking-tight bg-gradient-to-r from-cyan-400 via-fuchsia-400 to-violet-400 bg-clip-text text-transparent">
+                HEXNOVA
+              </h1>
+              <p className="text-white/20 text-xs mt-0.5">Place hex pieces • Match 5+ • Build combos</p>
+            </div>
+            {/* Tournament button */}
+            <button
+              onClick={() => setShowTournament(true)}
+              className="w-24 flex items-center justify-center gap-1 px-3 py-1.5 bg-slate-800/50 border border-slate-700/50 rounded-lg text-xs text-slate-300 hover:border-cyan-500/30 hover:text-cyan-400 transition-all"
+            >
+              <span>🏆</span>
+              <span>Tourney</span>
+            </button>
+          </div>
         </header>
 
         {/* Game UI */}
@@ -42,8 +57,14 @@ export default function App() {
           <PieceTray />
         </div>
 
-        {/* Game Over Modal */}
+        {/* Game Over Modal (has built-in tournament button) */}
         <GameOver />
+
+        {/* Tournament Panel (opened from header or mid-game) */}
+        <TournamentPanel
+          isOpen={showTournament}
+          onClose={() => setShowTournament(false)}
+        />
       </div>
     </div>
   );
