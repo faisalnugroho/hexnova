@@ -1,0 +1,50 @@
+import { useEffect } from 'react';
+import { useGameStore } from './store/gameStore';
+import HexBoard from './components/HexBoard';
+import PieceTray from './components/PieceTray';
+import GameUI from './components/GameUI';
+import GameOver from './components/GameOver';
+
+export default function App() {
+  const { initGame } = useGameStore();
+
+  useEffect(() => {
+    initGame();
+  }, []);
+
+  return (
+    <div className="min-h-screen bg-[#020617] text-white font-sans selection:bg-cyan-500/20">
+      {/* Ambient background */}
+      <div className="fixed inset-0 pointer-events-none overflow-hidden">
+        <div className="absolute top-1/4 left-1/4 w-[500px] h-[500px] rounded-full bg-cyan-500/5 blur-[120px]" />
+        <div className="absolute bottom-1/4 right-1/4 w-[400px] h-[400px] rounded-full bg-fuchsia-500/5 blur-[100px]" />
+        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[600px] rounded-full bg-violet-500/3 blur-[150px]" />
+      </div>
+
+      {/* Main layout */}
+      <div className="relative z-10 flex flex-col items-center min-h-screen px-3 py-4">
+        {/* Header */}
+        <header className="w-full max-w-[600px] mx-auto text-center mb-3">
+          <h1 className="text-3xl font-black tracking-tight bg-gradient-to-r from-cyan-400 via-fuchsia-400 to-violet-400 bg-clip-text text-transparent">
+            HEXNOVA
+          </h1>
+          <p className="text-white/20 text-xs mt-0.5">Place hex pieces • Match 5+ • Build combos</p>
+        </header>
+
+        {/* Game UI */}
+        <GameUI />
+
+        {/* Hex Board */}
+        <HexBoard />
+
+        {/* Piece Tray */}
+        <div className="mt-3">
+          <PieceTray />
+        </div>
+
+        {/* Game Over Modal */}
+        <GameOver />
+      </div>
+    </div>
+  );
+}
