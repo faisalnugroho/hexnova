@@ -7,7 +7,7 @@ import GameOver from './components/GameOver';
 import TournamentPanel from './components/TournamentPanel';
 
 export default function App() {
-  const { initGame, activeReplay } = useGameStore();
+  const { initGame } = useGameStore();
   const [showTournament, setShowTournament] = useState(false);
 
   useEffect(() => {

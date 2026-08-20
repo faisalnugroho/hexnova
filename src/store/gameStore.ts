@@ -112,7 +112,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     } else {
       const board = generateBoard(BOARD_RADIUS);
       const tray = generateTray(TRAY_SIZE);
-      const replayManager = state.replayManager;
+      const replayManager = get().replayManager;
       replayManager.startRecording(board.cells);
       set({
         board,

@@ -1,10 +1,8 @@
 import type { GameReplay } from '../engine/replay';
-import { ReplayManager } from '../engine/replay';
 import type { Tournament, LeaderboardEntry, VerificationResult } from '../genlayer/client';
 import {
   fetchTournaments,
   fetchLeaderboard,
-  fetchVerification,
   submitReplay,
   verifyReplay,
   enterTournament,

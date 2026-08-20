@@ -2,8 +2,6 @@ import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTournamentStore } from '../store/tournamentStore';
 import { useGameStore } from '../store/gameStore';
-import { ReplayManager } from '../engine/replay';
-import type { Tournament } from '../genlayer/client';
 
 interface TournamentPanelProps {
   isOpen: boolean;

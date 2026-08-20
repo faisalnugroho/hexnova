@@ -5,18 +5,22 @@
  * The Vercel proxy forwards JSON-RPC calls to the GenLayer Bradbury testnet.
  *
  * Configuration:
- *   VITE_GENLAYER_RPC_URL — RPC endpoint (default: https://rpc-bradbury.genlayer.com)
  *   VITE_GENLAYER_PROXY_URL — Vercel proxy URL (default: /api/genlayer-proxy)
  *   VITE_CONTRACT_ADDRESS — Deployed contract address
  */
 import type { GameReplay } from '../engine/replay';
-import { ReplayManager } from '../engine/replay';
 
-const RPC_URL = import.meta.env.VITE_GENLAYER_RPC_URL || 'https://rpc-bradbury.genlayer.com';
 const PROXY_URL = import.meta.env.VITE_GENLAYER_PROXY_URL || '/api/genlayer-proxy';
 const CONTRACT_ADDRESS = import.meta.env.VITE_CONTRACT_ADDRESS || '';
 
 let nonce = 0;
+
+/** Encode a string to hex in the browser (no Node Buffer dependency). */
+function toHex(s: string): string {
+  return Array.from(new TextEncoder().encode(s))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
 
 async function rpcCall(method: string, params: unknown[]): Promise<unknown> {
   const id = ++nonce;
@@ -51,7 +55,7 @@ async function callView(method: string, ...args: unknown[]): Promise<unknown> {
   return rpcCall('eth_call', [
     {
       to: CONTRACT_ADDRESS,
-      data: '0x' + Buffer.from(callData).toString('hex'),
+      data: '0x' + toHex(callData),
     },
     'latest',
   ]);
@@ -67,7 +71,7 @@ async function callWrite(method: string, ...args: unknown[]): Promise<unknown> {
   return rpcCall('eth_sendTransaction', [
     {
       to: CONTRACT_ADDRESS,
-      data: '0x' + Buffer.from(callData).toString('hex'),
+      data: '0x' + toHex(callData),
     },
   ]);
 }
@@ -87,8 +91,9 @@ export interface Tournament {
 export interface LeaderboardEntry {
   address: string;
   score: number;
-  replay_hash: string;
+  submission_id: string;
   verified: boolean;
+  replay_hash?: string;
 }
 
 export interface VerificationResult {
@@ -114,11 +119,7 @@ export async function fetchLeaderboard(tnId: number): Promise<LeaderboardEntry[]
   try {
     const result = await callView('get_leaderboard', tnId);
     const parsed = typeof result === 'string' ? JSON.parse(result) : result;
-    return Array.isArray(parsed) ? parsed.map((e: Record<string, unknown>) => ({
-      ...e,
-      score: Number(e.score),
-      verified: Boolean(e.verified),
-    })) : [];
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
@@ -152,27 +153,26 @@ export async function submitReplay(
     color: m.color,
     targetHex: m.targetHex,
   })));
-  const submissionJSON = ReplayManager.toSubmissionJSON(replay);
-  const parsed = JSON.parse(submissionJSON);
 
+  // submit_replay(tn_id, moves_json, final_score, total_cleared, max_combo, board_radius, tray_size)
   const result = await callWrite(
     'submit_replay',
     tnId,
     movesJSON,
-    parsed.finalScore,
-    parsed.finalBoardHash,
-    parsed.totalCleared,
-    parsed.maxCombo,
-    parsed.boardRadius,
-    parsed.traySize,
+    replay.finalScore,
+    replay.totalCleared,
+    replay.maxCombo,
+    replay.boardRadius,
+    replay.traySize,
   );
-  return Number(result);
+
+  return typeof result === 'number' ? result : Number(result);
 }
 
 /** Verify a replay on-chain (triggers LLM verification) */
 export async function verifyReplay(subId: number): Promise<VerificationResult | null> {
   try {
-    const result = await callView('verify_replay', subId);
+    const result = await callWrite('verify_replay', subId);
     const parsed = typeof result === 'string' ? JSON.parse(result) : result;
     return {
       is_legitimate: Boolean(parsed.is_legitimate),
@@ -189,7 +189,7 @@ export async function verifyReplay(subId: number): Promise<VerificationResult | 
 }
 
 /** Enter a tournament (requires wallet to send GEN) */
-export async function enterTournament(tnId: number, entryFee: string): Promise<boolean> {
+export async function enterTournament(tnId: number, _entryFee: string): Promise<boolean> {
   try {
     await callWrite('enter_tournament', tnId);
     return true;

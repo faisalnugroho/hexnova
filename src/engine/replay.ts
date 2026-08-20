@@ -22,6 +22,7 @@ export interface GameReplay {
   maxCombo: number;
   startTime: number;
   endTime: number;
+  finalBoardHash?: string;
 }
 
 /** Snapshot of board state for integrity verification */
@@ -54,7 +55,6 @@ export class ReplayManager {
   private traySize: number;
   private startTime: number = 0;
   private endTime: number = 0;
-  private boardCells: Map<string, CellState> | null = null;
 
   constructor(boardRadius = 6, traySize = 3) {
     this.boardRadius = boardRadius;
@@ -62,13 +62,10 @@ export class ReplayManager {
   }
 
   /** Start recording a new replay */
-  startRecording(initialBoard?: Map<string, CellState>): void {
+  startRecording(_initialBoard?: Map<string, CellState>): void {
     this.moves = [];
     this.startTime = Date.now();
     this.endTime = 0;
-    this.boardCells = initialBoard
-      ? new Map(initialBoard)
-      : generateBoard(this.boardRadius).cells;
   }
 
   /** Record a piece placement move */
@@ -77,8 +74,8 @@ export class ReplayManager {
     targetHex: HexCoord,
     boardCells: Map<string, CellState>,
   ): void {
-    // Clone board state snapshot BEFORE this move
-    this.boardCells = new Map(boardCells);
+    // Snapshot state (unused presently, retained for clarity)
+    void boardCells;
 
     this.moves.push({
       pieceCells: piece.cells.map(c => ({ q: c.q, r: c.r })),

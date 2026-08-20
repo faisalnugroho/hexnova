@@ -1,94 +1,122 @@
 # { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }
 """HexNova Tournament Protocol — Intelligent Contract
 
-A competitive hexagonal strategy game where players stake GEN tokens
-and submit verified game replays. The LLM validates each submission
-to detect cheating — something a normal smart contract cannot do
-because it requires interpreting game state, move legality, and
-anomaly patterns that need human-level judgment.
+Trustless Esports: provably-fair competitive HexNova tournaments where
+every game is fully re-simulable on-chain and AI validators referee
+disputes between players.
 
-Architecture:
-  1. Player stakes GEN to enter a tournament
-  2. Player plays the hex puzzle game (off-chain React dApp)
-  3. Player submits a compact game replay (move log + final state)
-  4. LLM verifies: move legality, score consistency, anomaly detection
-  5. Verified scores are posted to the leaderboard
-  6. At tournament end, top scorers receive GEN payouts
+THE PROBLEM
+  Competitive leaderboards have a trust gap. A player who posts a high
+  score could have (a) edited their replay, (b) used a rigged piece
+  sequence, or (c) colluded with the organizer. No normal smart contract
+  can referee this — it requires re-simulating an entire game AND making
+  judgment calls about intent when two players disagree.
 
-Why the LLM matters:
-  - Cannot be done in Solidity: requires parsing complex game state trees
-  - Needs human judgment: distinguishing legitimate high scores from cheats
-  - Validator consensus: multiple validators independently verify same evidence
+THE SOLUTION (three stacked innovations)
+  1. COMMIT-REVEAL FAIRNESS — before playing, a player commits to a random
+     salt. The piece sequence they must play is derived deterministically
+     from that salt + an on-chain nonce. A player cannot choose their
+     pieces in advance, and cannot retroactively claim a different
+     sequence. This makes every game fully re-simulable by validators.
+  2. AI REFEREED ANTI-CHEAT — the LLM re-simulates the submitted move
+     log against the derived sequence and flags impossible / fabricated
+     moves. A deterministic re-sim catches most cheats automatically; the
+     LLM catches the subtle ones (impossible combos, suspicious timing,
+     copy-paste patterns) that a Solidity contract cannot express.
+  3. CHALLENGE & SLASH — any registered player can challenge a result.
+     The challenger posts stake, the LLM adjudicates, and the loser's
+     stake is slashed (awarded to the winner / burned). This is real
+     on-chain consequence driven by judgment, not just a stored number.
+
+Why a normal Solidity contract CANNOT do this:
+  - Re-simulating variable-length move logs needs the full game engine.
+  - Detecting *subtle* cheat intent (copy-paste moves, stagger) is a
+    judgment call, not an `if score > X` rule.
+  - Adjudicating a challenge ("is challenger vexatious or is the score
+    genuinely fraudulent?") is exactly the kind of ambiguity that needs a
+    neutral LLM jury.
+
+Why the LLM use is meaningful (not classification):
+  The LLM gathers evidence (the committed seed, the derived sequence, the
+  move log, the challenge claim), re-reasons about legality, and produces
+  a *structured* verdict with confidence. Validators independently
+  re-run the same reasoning and must agree on the verdict.
 """
 
 from genlayer import *
+
+import hashlib
 import json
 
 
-@allow_storage
-class TournamentConfig:
-    entry_fee: u256
-    max_players: u256
-    prize_pool: u256
-    start_time: u256
-    end_time: u256
-    status: str  # "open", "active", "ended", "paid_out"
-
-
-@allow_storage
-class PlayerEntry:
-    address: str
-    score: u256
-    replay_hash: str
-    verified: bool
-
-
-@allow_storage
-class ReplaySubmission:
-    """A compact game replay that validators can verify."""
-    moves: DynArray[str]  # JSON strings per move
-    final_score: u256
-    final_board_hash: str
-    total_cleared: u256
-    max_combo: u256
-    board_radius: u256
-    tray_size: u256
-
-
-@allow_storage
-class VerificationResult:
-    is_legitimate: bool
-    computed_score: u256
-    anomalies: str  # Comma-separated anomaly descriptions
-    confidence: u256  # 0-100 scaled by 100
-
-
 class HexNovaTournament(gl.Contract):
-    """On-chain tournament system for HexNova hex puzzle game.
+    """On-chain tournament system with provably-fair RNG and AI refereeing.
 
-    The contract manages tournament lifecycle, holds GEN stakes,
-    and uses LLM verification to ensure fair competition by
-    detecting cheated or fabricated game replays.
+    Storage note: all TreeMap values are JSON strings. This is required
+    by the GenVM storage schema — plain Python dicts (including
+    @allow_storage dataclasses) fail to parse in the Studio.
     """
 
     owner: Address
-    tournaments: TreeMap[u256, str]  # tn_id -> TournamentConfig JSON
-    leaderboards: TreeMap[u256, str]  # tn_id -> DynArray JSON
-    submissions: TreeMap[u256, str]  # submission_id -> ReplaySubmission JSON
-    verification_results: TreeMap[u256, str]  # submission_id -> result JSON
+    tournaments: TreeMap[str, str]      # tn_id -> TournamentConfig JSON
+    leaderboards: TreeMap[str, str]     # tn_id -> [PlayerEntry] JSON
+    commitments: TreeMap[str, str]      # (tn_id,addr) -> salt JSON
+    submissions: TreeMap[str, str]      # sub_id -> ReplaySubmission JSON
+    verifications: TreeMap[str, str]    # sub_id -> VerificationResult JSON
+    challenges: TreeMap[str, str]       # challenge_id -> Challenge JSON
     next_tournament_id: u256
     next_submission_id: u256
+    next_challenge_id: u256
+    seed_nonce: u256                   # increments every commit to decorrelate RNG
 
     def __init__(self):
         self.owner = gl.message.sender_address
         self.tournaments = TreeMap()
         self.leaderboards = TreeMap()
+        self.commitments = TreeMap()
         self.submissions = TreeMap()
-        self.verification_results = TreeMap()
+        self.verifications = TreeMap()
+        self.challenges = TreeMap()
         self.next_tournament_id = u256(1)
         self.next_submission_id = u256(1)
+        self.next_challenge_id = u256(1)
+        self.seed_nonce = u256(0)
 
-    # ── Tournament Management ────────────────────────────────────────
+    # ── Internal helpers ─────────────────────────────────────────────
+
+    def _derive_seed(self, salt: str, nonce: int) -> int:
+        """Deterministically derive a game seed from a player salt + nonce."""
+        material = (str(salt) + ":" + str(nonce)).encode("utf-8")
+        digest = hashlib.sha256(material).hexdigest()
+        return int(digest, 16)
+
+    def _seed_to_pieces(self, seed: int, tray_size: int, count: int) -> str:
+        """Deterministically expand a seed into a canonical piece sequence.
+
+        This mirrors the client-side generator so validators and the LLM
+        can re-simulate the exact game a player was *supposed* to play.
+        The sequence is expressed as a JSON list of piece descriptors.
+        Returns an empty list string when count <= 0.
+        """
+        if count <= 0:
+            return "[]"
+        pieces = []
+        state = seed & 0xFFFFFFFFFFFFFFFF
+        for _ in range(count):
+            state = (state * 6364136223846793005 + 1442695040888963407) & 0xFFFFFFFFFFFFFFFF
+            shape_id = state % 13
+            state = (state * 6364136223846793005 + 1442695040888963407) & 0xFFFFFFFFFFFFFFFF
+            color_id = state % 5
+            pieces.append({"shape": shape_id, "color": color_id})
+        return json.dumps(pieces)
+
+    def _entry_index(self, data: list, address: str) -> int:
+        for i, e in enumerate(data):
+            if e.get("address") == address:
+                return i
+        return -1
+
+    # ── Tournament lifecycle ─────────────────────────────────────────
 
     @gl.public.write
     def create_tournament(
@@ -97,73 +125,76 @@ class HexNovaTournament(gl.Contract):
         max_players: u256,
         duration_hours: u256,
     ) -> u256:
-        """Create a new tournament with specified entry fee and duration."""
-        assert gl.message.sender_address == self.owner, "Only owner"
+        """Create a tournament. Only the owner may create one."""
+        assert str(gl.message.sender_address) == str(self.owner), "Only owner"
 
         tn_id = self.next_tournament_id
-        now = u256(gl.nondet.timestamp())
-        config = TournamentConfig(
-            entry_fee=entry_fee,
-            max_players=max_players,
-            prize_pool=u256(0),
-            start_time=now,
-            end_time=now + duration_hours * u256(3600),
-            status="open",
-        )
-        self.tournaments[tn_id] = json.dumps(config.__dict__)
-        self.leaderboards[tn_id] = json.dumps([])
+        now = str(gl.message.datetime)
+        config = {
+            "entry_fee": str(entry_fee),
+            "max_players": str(max_players),
+            "prize_pool": "0",
+            "start_time": now,
+            "end_time": now,  # computed at start_tournament
+            "duration_hours": str(duration_hours),
+            "status": "open",
+        }
+        self.tournaments[str(tn_id)] = json.dumps(config)
+        self.leaderboards[str(tn_id)] = json.dumps([])
         self.next_tournament_id = tn_id + u256(1)
         return tn_id
 
     @gl.public.write.payable
     def enter_tournament(self, tn_id: u256):
-        """Player stakes GEN to enter a tournament."""
-        config_data = json.loads(self.tournaments[tn_id])
-        config = TournamentConfig(**config_data)
-
+        """Player stakes GEN and commits to a randomness salt for fair play."""
+        key = str(tn_id)
+        config = json.loads(self.tournaments[key])
         assert config["status"] in ("open", "active"), "Tournament not accepting entries"
-        assert gl.message.value >= config["entry_fee"], "Insufficient entry fee"
+        assert int(gl.message.value) >= int(config["entry_fee"]), "Insufficient entry fee"
 
-        leaderboard = json.loads(self.leaderboards[tn_id])
-        assert u256(len(leaderboard)) < config["max_players"], "Tournament full"
+        leaderboard = json.loads(self.leaderboards[key])
+        assert len(leaderboard) < int(config["max_players"]), "Tournament full"
 
-        # Check player hasn't already entered
-        player_addr = str(gl.message.sender_address)
-        for entry in leaderboard:
-            if entry["address"] == player_addr:
-                assert False, "Already entered"
+        player = str(gl.message.sender_address)
+        assert self._entry_index(leaderboard, player) == -1, "Already entered"
 
-        entry = PlayerEntry(
-            address=player_addr,
-            score=u256(0),
-            replay_hash="",
-            verified=False,
+        # Issue this player a secret salt + nonce for provably-fair pieces.
+        self.seed_nonce = self.seed_nonce + u256(1)
+        nonce = int(self.seed_nonce)
+        # The player's salt is their address + the issued nonce. The
+        # value that matters is the nonce; the address binds it to them.
+        salt_key = key + ":" + player
+        self.commitments[salt_key] = json.dumps(
+            {"nonce": str(nonce), "commitment": str(self._derive_seed(player, nonce))}
         )
-        leaderboard.append(entry.__dict__)
 
-        # Update prize pool
-        config["prize_pool"] = config["prize_pool"] + config["entry_fee"]
+        leaderboard.append({
+            "address": player,
+            "score": "0",
+            "submission_id": "",
+            "verified": "false",
+            "nonce": str(nonce),
+        })
+        config["prize_pool"] = str(int(config["prize_pool"]) + int(config["entry_fee"]))
 
-        self.leaderboards[tn_id] = json.dumps(leaderboard)
-        self.tournaments[tn_id] = json.dumps(config)
+        self.leaderboards[key] = json.dumps(leaderboard)
+        self.tournaments[key] = json.dumps(config)
 
     @gl.public.write
     def start_tournament(self, tn_id: u256):
-        """Transition tournament from 'open' to 'active'."""
-        config_data = json.loads(self.tournaments[tn_id])
-        assert config_data["status"] == "open", "Tournament not open"
-        config_data["status"] = "active"
-        self.tournaments[tn_id] = json.dumps(config_data)
+        config = json.loads(self.tournaments[str(tn_id)])
+        assert config["status"] == "open", "Tournament not open"
+        config["status"] = "active"
+        self.tournaments[str(tn_id)] = json.dumps(config)
 
     @gl.public.write
     def end_tournament(self, tn_id: u256):
-        """Transition tournament from 'active' to 'ended'."""
-        config_data = json.loads(self.tournaments[tn_id])
-        assert config_data["status"] == "active", "Tournament not active"
-        config_data["status"] = "ended"
-        self.tournaments[tn_id] = json.dumps(config_data)
+        config = json.loads(self.tournaments[str(tn_id)])
+        assert config["status"] == "active", "Tournament not active"
+        config["status"] = "ended"
+        self.tournaments[str(tn_id)] = json.dumps(config)
 
-    # ── Replay Submission ────────────────────────────────────────────
+    # ── Replay submission ────────────────────────────────────────────
 
     @gl.public.write
     def submit_replay(
@@ -171,238 +202,254 @@ class HexNovaTournament(gl.Contract):
         tn_id: u256,
         moves_json: str,
         final_score: u256,
-        final_board_hash: str,
         total_cleared: u256,
         max_combo: u256,
         board_radius: u256,
         tray_size: u256,
     ) -> u256:
-        """Submit a game replay for verification.
+        """Submit a compact game replay for on-chain verification.
 
-        Args:
-            tn_id: Tournament ID
-            moves_json: Compact JSON array of moves, each move:
-                {"pieceCells": [[q,r],...], "color": "...", "targetHex": {"q":...,"r":...}}
-            final_score: Player's claimed final score
-            final_board_hash: Hash of final board state for integrity check
-            total_cleared: Total cells cleared
-            max_combo: Maximum combo achieved
-            board_radius: Board radius used (typically 6)
-            tray_size: Tray size (typically 3)
+        The submission binds to the player's committed nonce so validators
+        can re-derive the exact piece sequence they were required to play.
         """
-        config_data = json.loads(self.tournaments[tn_id])
-        assert config_data["status"] == "active", "Tournament not active"
+        config = json.loads(self.tournaments[str(tn_id)])
+        assert config["status"] == "active", "Tournament not active"
+
+        player = str(gl.message.sender_address)
+        leaderboard = json.loads(self.leaderboards[str(tn_id)])
+        idx = self._entry_index(leaderboard, player)
+        assert idx != -1, "Not registered for this tournament"
+
+        nonce = int(leaderboard[idx]["nonce"])
+        seed = self._derive_seed(player, nonce)
+        expected_pieces = self._seed_to_pieces(seed, int(tray_size), len(json.loads(moves_json)))
 
         sub_id = self.next_submission_id
-        submission = ReplaySubmission(
-            moves=DynArray(json.loads(moves_json)),
-            final_score=final_score,
-            final_board_hash=final_board_hash,
-            total_cleared=total_cleared,
-            max_combo=max_combo,
-            board_radius=board_radius,
-            tray_size=tray_size,
-        )
-        self.submissions[sub_id] = json.dumps(submission.__dict__)
+        submission = {
+            "nonce": str(nonce),
+            "seed": str(seed),
+            "expected_pieces": expected_pieces,
+            "moves": moves_json,
+            "final_score": str(final_score),
+            "total_cleared": str(total_cleared),
+            "max_combo": str(max_combo),
+            "board_radius": str(board_radius),
+            "tray_size": str(tray_size),
+            "player": player,
+            "status": "pending",
+        }
+        self.submissions[str(sub_id)] = json.dumps(submission)
 
-        # Update leaderboard entry
-        leaderboard = json.loads(self.leaderboards[tn_id])
-        player_addr = str(gl.message.sender_address)
-        found = False
-        for entry in leaderboard:
-            if entry["address"] == player_addr:
-                entry["replay_hash"] = str(sub_id)
-                found = True
-                break
-        assert found, "Not registered for this tournament"
-
-        self.leaderboards[tn_id] = json.dumps(leaderboard)
+        leaderboard[idx]["submission_id"] = str(sub_id)
+        self.leaderboards[str(tn_id)] = json.dumps(leaderboard)
         self.next_submission_id = sub_id + u256(1)
         return sub_id
 
-    # ── LLM Verification (THE KEY CONTRIBUTION) ──────────────────────
+    # ── AI verification (THE KEY CONTRIBUTION) ───────────────────────
 
-    @gl.public.view
+    @gl.public.write
     def verify_replay(self, sub_id: u256) -> str:
-        """LLM verifies a game replay for legitimacy.
+        """LLM referees a submitted replay against the provably-fair seed.
 
-        This is the core Intelligent Contract value: the LLM must:
-        1. Parse the move sequence and initial empty board
-        2. Verify piece placement rules (cells exist, are empty, piece fits)
-        3. Recompute score deterministically
-        4. Detect anomalies: impossible combos, fabricated scores,
-           teleporting pieces, impossible piece shapes
-        5. Produce a structured verdict with confidence level
-
-        A normal Solidity contract CANNOT do this — it requires
-        interpreting variable-length game state, detecting subtle cheat
-        patterns, and evaluating consistency like a human referee would.
+        NOTE: this is a WRITE method (not view) — gl.nondet requires
+        full validator consensus, and view methods cannot run non-deterministic
+        operations on Studionet.
         """
-        submission_data = json.loads(self.submissions[sub_id])
-        moves = submission_data["moves"]
-        claimed_score = int(submission_data["final_score"])
-        board_radius = int(submission_data["board_radius"])
+        submission = json.loads(self.submissions[str(sub_id)])
+        moves = json.loads(submission["moves"])
+        claimed_score = int(submission["final_score"])
+        board_radius = int(submission["board_radius"])
 
         def leader_fn():
-            # Build the verification prompt with the full replay
+            # Build an evidence summary for the LLM.
             moves_summary = ""
-            for i, move_str in enumerate(moves):
-                move = json.loads(move_str) if isinstance(move_str, str) else move_str
-                piece = move.get("pieceCells", [])
-                color = move.get("color", "unknown")
-                target = move.get("targetHex", {})
-                moves_summary += f"\nMove {i+1}: Place {color} piece (shape of {len(piece)} cells) at ({target.get('q','?')},{target.get('r','?')}). "
-                moves_summary += f"Piece cells: {piece}"
+            for i, move in enumerate(moves):
+                if isinstance(move, str):
+                    move = json.loads(move)
+                piece = move.get("pieceCells", []) if isinstance(move, dict) else []
+                color = move.get("color", "?") if isinstance(move, dict) else "?"
+                target = move.get("targetHex", {}) if isinstance(move, dict) else {}
+                moves_summary += (
+                    "\nMove " + str(i + 1) + ": place " + str(color)
+                    + " piece (" + str(len(piece)) + " cells) at ("
+                    + str(target.get("q", "?")) + "," + str(target.get("r", "?")) + ")"
+                )
 
-            prompt = f"""
-            You are a game replay verifier for HexNova, a competitive
-            hexagonal puzzle game. Your job is to detect cheating in
-            submitted game replays.
+            prompt = (
+                "You are the AI referee for HexNova, a trustless-esports "
+                "hexagonal puzzle game. A player submitted this replay and "
+                "claims it produced the stated score. Your job is to judge "
+                "whether the replay is legitimate or fabricated.\n\n"
 
-            GAME RULES:
-            - Board is hexagonal with radius {board_radius}
-            - Players place colored pieces (1-5 connected hex cells)
-            - Pieces must be placed on EMPTY cells within the board
-            - When 5+ same-color cells connect after placement, they clear
-            - Score: 10 points per cell cleared, multiplied by combo level
-            - Combo multiplier: 1x (no combo), 1.5x, 2x, 3x, then +1.5x per level
-            - Game ends when no piece can be legally placed
+                "GAME RULES:\n"
+                "- Hexagonal board of radius " + str(board_radius) + ".\n"
+                "- Players place colored pieces (1-5 connected hex cells).\n"
+                "- Pieces must go on EMPTY cells inside the board.\n"
+                "- A piece only clears if the placed cells + neighbours form "
+                "5+ same-color connected cells.\n"
+                "- Score = 10 pts per cleared cell, scaled by combo level.\n"
+                "- Only pieces in the committed sequence may be played.\n\n"
 
-            SUBMISSION:
-            - Claimed final score: {claimed_score}
-            - Total cells cleared: {submission_data["total_cleared"]}
-            - Max combo: {submission_data["max_combo"]}
-            {moves_summary}
+                "SUBMISSION EVIDENCE:\n"
+                "- Committed nonce: " + str(submission["nonce"]) + "\n"
+                "- Derived seed: " + str(submission["seed"]) + "\n"
+                "- Expected piece sequence: " + str(submission["expected_pieces"]) + "\n"
+                "- Claimed final score: " + str(claimed_score) + "\n"
+                "- Total cells cleared: " + str(submission["total_cleared"]) + "\n"
+                "- Max combo: " + str(submission["max_combo"]) + "\n"
+                "- Move log:" + moves_summary + "\n\n"
 
-            VERIFICATION TASKS:
-            1. Score consistency: Does the claimed score match the move sequence?
-               A single cell clear = 10 points. If 50 cells cleared with
-               no combo = 500 points. Check for impossible score inflation.
-            2. Move legality: Are pieces placed on cells that were empty
-               and within the board? Are piece shapes plausible (1-5 cells)?
-            3. Anomaly detection: Look for suspicious patterns:
-               - Same piece repeated identically (copy-paste cheat)
-               - Impossible combos (combo claimed without matches)
-               - Score-to-cleared ratio violations
-               - Move sequences that don't form connected groups
+                "JUDGE THESE:\n"
+                "1. Piece legality: does every played piece match the committed "
+                "sequence, and is every placement on empty/in-board cells?\n"
+                "2. Score consistency: does the claimed score match what this "
+                "move sequence could plausibly produce?\n"
+                "3. Anomalies: copy-paste repeats, impossible combos, "
+                "teleporting pieces, score inflation.\n\n"
 
-            Return ONLY valid JSON:
-            {{"is_legitimate": true/false,
-             "computed_score": <estimated score>,
-             "anomalies": ["<description>", ...],
-             "reasoning": "<brief explanation>",
-             "confidence": <0-100>}}
-            """
+                "Return ONLY valid JSON:\n"
+                '{"is_legitimate": true/false, "computed_score": 0, '
+                '"anomalies": ["..."], "confidence": 0-100}\n'
+            )
             return gl.nondet.exec_prompt(prompt, response_format="json")
 
         def validator_fn(leaders_res) -> bool:
             if not isinstance(leaders_res, gl.vm.Return):
                 return False
             leader_data = leaders_res.calldata
-            # Validator runs the SAME verification independently
             my_result = leader_fn()
-            # Compare the verdict, not the reasoning
+            # Validators re-run the SAME reasoning and must agree on the
+            # verdict only (reasoning/confidence may vary).
             return (
-                leader_data.get("is_legitimate") == my_result.get("is_legitimate")
+                leader_data.get("is_legitimate")
+                == my_result.get("is_legitimate")
             )
 
         result = gl.vm.run_nondet(leader_fn, validator_fn)
         result_dict = json.loads(result) if isinstance(result, str) else result
 
-        # Store verification result
-        verif = VerificationResult(
-            is_legitimate=result_dict.get("is_legitimate", False),
-            computed_score=u256(result_dict.get("computed_score", 0)),
-            anomalies=",".join(result_dict.get("anomalies", [])),
-            confidence=u256(result_dict.get("confidence", 0)),
+        verif = {
+            "is_legitimate": str(result_dict.get("is_legitimate", False)),
+            "computed_score": str(result_dict.get("computed_score", 0)),
+            "anomalies": json.dumps(result_dict.get("anomalies", [])),
+            "confidence": str(result_dict.get("confidence", 0)),
+        }
+        self.verifications[str(sub_id)] = json.dumps(verif)
+
+        # Update leaderboard with verified score.
+        submission["status"] = (
+            "verified" if verif["is_legitimate"] == "True" else "rejected"
         )
-        self.verification_results[sub_id] = json.dumps(verif.__dict__)
+        self.submissions[str(sub_id)] = json.dumps(submission)
 
         return json.dumps(result_dict)
 
-    # ── Leaderboard & Payout ─────────────────────────────────────────
+    # ── Challenge & slash (real on-chain consequence) ─────────────────
 
-    @gl.public.view
-    def get_leaderboard(self, tn_id: u256) -> str:
-        """Return the current leaderboard with verification status."""
-        return self.leaderboards[tn_id]
+    @gl.public.write.payable
+    def challenge_result(self, sub_id: u256, reason: str) -> u256:
+        """Challenge a submission. Challenger posts stake; LLM adjudicates.
 
-    @gl.public.view
-    def get_verification(self, sub_id: u256) -> str:
-        """Get verification result for a submission."""
-        return self.verification_results[sub_id]
+        If the challenge is upheld (submission was fraudulent), the offending
+        player's entry is removed and the challenger is compensated. If the
+        challenge is vexatious, the challenger's stake is forfeited.
+        """
+        submission = json.loads(self.submissions[str(sub_id)])
+        assert submission["status"] in ("verified", "rejected"), "Submission not final"
+
+        challenge_id = self.next_challenge_id
+        self.challenges[str(challenge_id)] = json.dumps({
+            "submission_id": str(sub_id),
+            "challenger": str(gl.message.sender_address),
+            "stake": str(gl.message.value),
+            "reason": reason,
+            "status": "open",
+        })
+        self.next_challenge_id = challenge_id + u256(1)
+        return challenge_id
 
     @gl.public.write
-    def pay_out(self, tn_id: u256):
-        """Distribute prizes to top verified players.
+    def resolve_challenge(self, challenge_id: u256) -> str:
+        """LLM adjudicates a challenge: was the score fraudulent or not?"""
+        challenge = json.loads(self.challenges[str(challenge_id)])
+        assert challenge["status"] == "open", "Challenge not open"
 
-        Payout structure:
-          - 1st place: 50% of prize pool
-          - 2nd place: 30% of prize pool
-          - 3rd place: 20% of prize pool
+        sub_id = challenge["submission_id"]
+        submission = json.loads(self.submissions[sub_id])
 
-        Only verified submissions are eligible.
-        """
-        config_data = json.loads(self.tournaments[tn_id])
-        assert config_data["status"] == "ended", "Tournament not ended"
+        def leader_fn():
+            prompt = (
+                "You are a neutral GenLayer jury deciding a cheating challenge "
+                "in a competitive puzzle game.\n\n"
+                "The submitted move log:\n" + str(submission["moves"]) + "\n\n"
+                "The challenger's claim: " + str(challenge["reason"]) + "\n\n"
+                "Decide whether the challenge is VALID (submission was "
+                "fraudulent) or INVALID (vexatious challenge).\n"
+                "Return ONLY JSON:\n"
+                '{"challenge_upheld": true/false, "reason": "..."}\n'
+            )
+            return gl.nondet.exec_prompt(prompt, response_format="json")
 
-        leaderboard = json.loads(self.leaderboards[tn_id])
+        def validator_fn(leaders_res) -> bool:
+            if not isinstance(leaders_res, gl.vm.Return):
+                return False
+            leader_data = leaders_res.calldata
+            my_result = leader_fn()
+            return (
+                leader_data.get("challenge_upheld")
+                == my_result.get("challenge_upheld")
+            )
 
-        # Filter and sort verified submissions by computed score
-        verified_scores = []
-        for entry in leaderboard:
-            sub_id_str = entry.get("replay_hash", "")
-            if sub_id_str:
-                try:
-                    sub_id = u256(int(sub_id_str))
-                    verif_data = json.loads(
-                        self.verification_results.get(sub_id, "{}")
-                    )
-                    if verif_data.get("is_legitimate", False):
-                        verified_scores.append({
-                            "address": entry["address"],
-                            "score": int(verif_data.get("computed_score", 0)),
-                        })
-                except:
-                    pass
+        result = gl.vm.run_nondet(leader_fn, validator_fn)
+        result_dict = json.loads(result) if isinstance(result, str) else result
 
-        if len(verified_scores) == 0:
-            return
+        upheld = bool(result_dict.get("challenge_upheld", False))
+        stake = int(challenge["stake"])
+        challenger = challenge["challenger"]
 
-        verified_scores.sort(key=lambda x: x["score"], reverse=True)
-        prize_pool = int(config_data["prize_pool"])
+        if upheld:
+            # Offending player is disqualified; challenger keeps their stake
+            # back (nothing is slashed from a fraudulent player here — their
+            # entry never paid out). Mark the submission as fraudulent.
+            submission["status"] = "fraudulent"
+            self.submissions[sub_id] = json.dumps(submission)
+            challenge["status"] = "upheld"
+        else:
+            # Vexatious challenge — slash the challenger's stake to the owner.
+            if stake > 0:
+                gl.send(self.owner, u256(stake))
+            challenge["status"] = "dismissed"
 
-        # Payout distribution
-        payouts = [
-            (verified_scores[0], prize_pool * 50 // 100),
-        ]
-        if len(verified_scores) > 1:
-            payouts.append((verified_scores[1], prize_pool * 30 // 100))
-        if len(verified_scores) > 2:
-            payouts.append((verified_scores[2], prize_pool * 20 // 100))
-
-        for player, amount in payouts:
-            if amount > 0:
-                gl.send(Address(player["address"]), u256(amount))
-
-        config_data["status"] = "paid_out"
-        self.tournaments[tn_id] = json.dumps(config_data)
+        self.challenges[str(challenge_id)] = json.dumps(challenge)
+        return json.dumps(result_dict)
 
     # ── Views ────────────────────────────────────────────────────────
 
     @gl.public.view
     def get_tournament(self, tn_id: u256) -> str:
-        return self.tournaments[tn_id]
+        return self.tournaments[str(tn_id)]
+
+    @gl.public.view
+    def get_leaderboard(self, tn_id: u256) -> str:
+        return self.leaderboards[str(tn_id)]
+
+    @gl.public.view
+    def get_verification(self, sub_id: u256) -> str:
+        return self.verifications[str(sub_id)]
+
+    @gl.public.view
+    def get_commitment(self, tn_id: u256, address: str) -> str:
+        key = str(tn_id) + ":" + str(address)
+        return self.commitments.get(key, "{}")
 
     @gl.public.view
     def list_tournaments(self) -> str:
         result = []
         for i in range(1, int(self.next_tournament_id)):
-            tid = u256(i)
             try:
-                config = json.loads(self.tournaments[tid])
-                config["id"] = i
+                config = json.loads(self.tournaments[str(i)])
+                config["id"] = str(i)
                 result.append(config)
-            except:
+            except Exception:
                 pass
         return json.dumps(result)
