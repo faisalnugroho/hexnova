@@ -5,14 +5,20 @@ import PieceTray from './components/PieceTray';
 import GameUI from './components/GameUI';
 import GameOver from './components/GameOver';
 import TournamentPanel from './components/TournamentPanel';
+import Onboarding from './components/Onboarding';
 
 export default function App() {
-  const { initGame } = useGameStore();
+  const { initGame, restartGame } = useGameStore();
   const [showTournament, setShowTournament] = useState(false);
 
   useEffect(() => {
     initGame();
   }, []);
+
+  const restart = () => {
+    restartGame(); // wipes any saved run and starts fresh
+    setShowTournament(false);
+  };
 
   return (
     <div className="min-h-screen bg-[#020617] text-white font-sans selection:bg-cyan-500/20">
@@ -28,7 +34,17 @@ export default function App() {
         {/* Header */}
         <header className="w-full max-w-[600px] mx-auto text-center mb-3">
           <div className="flex items-center justify-between">
-            <div className="w-24" /> {/* spacer */}
+            <div className="flex items-center gap-2">
+              <button
+                onClick={restart}
+                className="w-8 h-8 rounded-full border border-white/10 flex items-center justify-center text-white/30 hover:text-white/50 hover:border-white/20 hover:rotate-180 transition-all duration-300 text-sm"
+                title="Restart game"
+                aria-label="Restart game"
+              >
+                ↻
+              </button>
+              <Onboarding />
+            </div>
             <div>
               <h1 className="text-3xl font-black tracking-tight bg-gradient-to-r from-cyan-400 via-fuchsia-400 to-violet-400 bg-clip-text text-transparent">
                 HEXNOVA

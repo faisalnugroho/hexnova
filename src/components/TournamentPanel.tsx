@@ -18,7 +18,7 @@ export default function TournamentPanel({ isOpen, onClose }: TournamentPanelProp
 
   const activeReplay = useGameStore(s => s.activeReplay);
   const [selectedTnId, setSelectedTnId] = useState<number | null>(null);
-  const [view, setView] = useState<'list' | 'detail' | 'submit' | 'verified'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'detail' | 'submit'>('list');
 
   useEffect(() => {
     if (isOpen && tournaments.length === 0) {
@@ -26,16 +26,14 @@ export default function TournamentPanel({ isOpen, onClose }: TournamentPanelProp
     }
   }, [isOpen]);
 
-  useEffect(() => {
-    if (submissionId !== null) {
-      setView('verified');
-    }
-  }, [submissionId]);
+  // Derived view: jump to 'verified' once a submission comes back — derived
+  // state instead of setState-in-effect (cascading-render lint error).
+  const view = submissionId !== null ? 'verified' : viewMode;
 
   const handleSelectTournament = async (tnId: number) => {
     setSelectedTnId(tnId);
     await selectTournament(tnId);
-    setView('detail');
+    setViewMode('detail');
   };
 
   const handleSubmit = async () => {
@@ -159,7 +157,7 @@ export default function TournamentPanel({ isOpen, onClose }: TournamentPanelProp
             {!isLoading && view === 'detail' && currentTournament && (
               <div>
                 <button
-                  onClick={() => setView('list')}
+                  onClick={() => setViewMode('list')}
                   className="text-sm text-slate-400 hover:text-white mb-4 transition-colors"
                 >
                   ← Back to tournaments
@@ -214,14 +212,14 @@ export default function TournamentPanel({ isOpen, onClose }: TournamentPanelProp
                   <div className="space-y-2">
                     {activeReplay && (
                       <button
-                        onClick={() => setView('submit')}
+                        onClick={() => setViewMode('submit')}
                         className="w-full py-3 bg-gradient-to-r from-cyan-500 to-violet-500 text-white font-bold rounded-xl hover:shadow-lg hover:shadow-cyan-500/25 transition-all"
                       >
                         Submit Score ({activeReplay.finalScore} pts)
                       </button>
                     )}
                     <button
-                      onClick={() => joinTournament(currentTournament.id, currentTournament.entry_fee)}
+                      onClick={() => joinTournament(currentTournament.id)}
                       className="w-full py-2 border border-slate-600 text-slate-300 rounded-xl hover:border-cyan-500/50 transition-all text-sm"
                     >
                       Enter Tournament ({formatGEN(currentTournament.entry_fee)})
@@ -235,7 +233,7 @@ export default function TournamentPanel({ isOpen, onClose }: TournamentPanelProp
             {!isLoading && view === 'submit' && activeReplay && (
               <div>
                 <button
-                  onClick={() => setView('detail')}
+                  onClick={() => setViewMode('detail')}
                   className="text-sm text-slate-400 hover:text-white mb-4 transition-colors"
                 >
                   ← Back

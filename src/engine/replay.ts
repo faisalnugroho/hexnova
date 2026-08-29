@@ -62,7 +62,7 @@ export class ReplayManager {
   }
 
   /** Start recording a new replay */
-  startRecording(_initialBoard?: Map<string, CellState>): void {
+  startRecording(): void {
     this.moves = [];
     this.startTime = Date.now();
     this.endTime = 0;

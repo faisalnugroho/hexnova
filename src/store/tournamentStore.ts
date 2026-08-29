@@ -34,7 +34,7 @@ export interface TournamentStore {
   selectTournament: (tnId: number) => Promise<void>;
   submitGameReplay: (replay: GameReplay, tnId: number) => Promise<boolean>;
   requestVerification: (subId: number) => Promise<void>;
-  joinTournament: (tnId: number, entryFee: string) => Promise<boolean>;
+  joinTournament: (tnId: number) => Promise<boolean>;
   setLastReplay: (replay: GameReplay | null) => void;
   clearLastReplay: () => void;
 }
@@ -57,7 +57,7 @@ export const useTournamentStore = create<TournamentStore>((set, get) => ({
     try {
       const tournaments = await fetchTournaments();
       set({ tournaments, isLoading: false });
-    } catch (err) {
+    } catch {
       set({ error: 'Failed to load tournaments', isLoading: false });
     }
   },
@@ -75,7 +75,7 @@ export const useTournamentStore = create<TournamentStore>((set, get) => ({
         isLoading: false,
         enteredTournament: false,
       });
-    } catch (err) {
+    } catch {
       set({ error: 'Failed to load tournament', isLoading: false });
     }
   },
@@ -104,15 +104,15 @@ export const useTournamentStore = create<TournamentStore>((set, get) => ({
     try {
       const result = await verifyReplay(subId);
       set({ verification: result, isLoading: false });
-    } catch (err) {
+    } catch {
       set({ error: 'Verification failed', isLoading: false });
     }
   },
 
-  joinTournament: async (tnId: number, entryFee: string) => {
+  joinTournament: async (tnId: number) => {
     set({ isLoading: true, error: null });
     try {
-      const success = await enterTournament(tnId, entryFee);
+      const success = await enterTournament(tnId);
       if (success) {
         set({ enteredTournament: true, isLoading: false });
       } else {

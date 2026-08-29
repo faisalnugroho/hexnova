@@ -189,7 +189,7 @@ export async function verifyReplay(subId: number): Promise<VerificationResult | 
 }
 
 /** Enter a tournament (requires wallet to send GEN) */
-export async function enterTournament(tnId: number, _entryFee: string): Promise<boolean> {
+export async function enterTournament(tnId: number): Promise<boolean> {
   try {
     await callWrite('enter_tournament', tnId);
     return true;

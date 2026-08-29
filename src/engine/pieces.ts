@@ -109,7 +109,6 @@ export function canPlacePiece(
 export function getValidPlacements(
   boardCells: Map<string, CellState>,
   piece: HexPiece,
-  _boardRadius: number,
 ): HexCoord[] {
   const valid: HexCoord[] = [];
   const checked = new Set<string>();
@@ -130,10 +129,9 @@ export function getValidPlacements(
 export function hasValidMoves(
   boardCells: Map<string, CellState>,
   tray: HexPiece[],
-  boardRadius: number,
 ): boolean {
   for (const piece of tray) {
-    const placements = getValidPlacements(boardCells, piece, boardRadius);
+    const placements = getValidPlacements(boardCells, piece);
     if (placements.length > 0) return true;
   }
   return false;

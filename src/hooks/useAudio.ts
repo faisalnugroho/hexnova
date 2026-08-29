@@ -1,7 +1,10 @@
 import { useCallback, useRef } from 'react';
 import { useGameStore } from '../store/gameStore';
 
-const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
+// Safari exposes the constructor as webkitAudioContext
+type WindowWithWebkitAudio = Window & { webkitAudioContext?: typeof AudioContext };
+const w = window as WindowWithWebkitAudio;
+const audioContext = new (w.webkitAudioContext ?? AudioContext)();
 
 function playTone(frequency: number, duration: number, type: OscillatorType = 'sine', volume = 0.1) {
   const osc = audioContext.createOscillator();

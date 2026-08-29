@@ -3,11 +3,11 @@ import type {
   BoardState, CellState, HexPiece, HexCoord, GamePhase,
 } from '../engine/types';
 import {
-  hexKey, generateBoard,
+  hexKey, generateBoard, MIN_MATCH,
 } from '../engine/types';
 import { generateTray, canPlacePiece, hasValidMoves, getValidPlacements } from '../engine/pieces';
 import type { MatchGroup } from '../engine/matching';
-import { scanForMatches, calculateScore } from '../engine/matching';
+import { scanForMatches, calculateScore, previewMatches, findAllGroups } from '../engine/matching';
 import { ReplayManager } from '../engine/replay';
 import type { GameReplay } from '../engine/replay';
 
@@ -48,6 +48,10 @@ export interface GameStore {
   floatingTexts: FloatingText[];
   isMuted: boolean;
   showGameOver: boolean;
+  /** Groups of size >= 5 that would be cleared if piece lands on hoveredHex */
+  previewGroups: MatchGroup[];
+  /** Groups of size 3-4 — "one piece away" hint glow */
+  nearMissGroups: MatchGroup[];
   // Replay system
   replayManager: ReplayManager;
   activeReplay: GameReplay | null;
@@ -65,6 +69,8 @@ export interface GameStore {
   clearParticles: () => void;
   clearFloatingTexts: () => void;
   dismissGameOver: () => void;
+  restartGame: () => void;
+  finishAnimation: () => void;
   checkGameOver: () => void;
   getReplay: () => GameReplay | null;
 }
@@ -87,6 +93,8 @@ export const useGameStore = create<GameStore>((set, get) => ({
   floatingTexts: [],
   isMuted: false,
   showGameOver: false,
+  previewGroups: [],
+  nearMissGroups: [],
   replayManager: new ReplayManager(BOARD_RADIUS, TRAY_SIZE),
   activeReplay: null,
 
@@ -106,6 +114,8 @@ export const useGameStore = create<GameStore>((set, get) => ({
         dragPosition: null,
         validPlacements: [],
         hoveredHex: null,
+        previewGroups: [],
+        nearMissGroups: [],
         animationQueue: [],
         showGameOver: false,
       });
@@ -113,7 +123,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
       const board = generateBoard(BOARD_RADIUS);
       const tray = generateTray(TRAY_SIZE);
       const replayManager = get().replayManager;
-      replayManager.startRecording(board.cells);
+      replayManager.startRecording();
       set({
         board,
         tray,
@@ -126,6 +136,8 @@ export const useGameStore = create<GameStore>((set, get) => ({
         dragPosition: null,
         validPlacements: [],
         hoveredHex: null,
+        previewGroups: [],
+        nearMissGroups: [],
         animationQueue: [],
         showGameOver: false,
         activeReplay: null,
@@ -166,7 +178,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
     // Scan for matches
     const board = { ...state.board, cells: newCells };
-    const result = scanForMatches(newCells, placedCells);
+    const result = scanForMatches(newCells);
 
     let phase: GamePhase = 'playing';
     if (result.groups.length > 0) {
@@ -183,6 +195,8 @@ export const useGameStore = create<GameStore>((set, get) => ({
       dragPosition: null,
       validPlacements: [],
       hoveredHex: null,
+      previewGroups: [],
+      nearMissGroups: [],
       phase,
       score: state.score + scoreGain,
       combo: newCombo,
@@ -190,6 +204,12 @@ export const useGameStore = create<GameStore>((set, get) => ({
       totalCleared: state.totalCleared + result.totalCleared,
       animationQueue: result.groups,
     });
+
+    // Game over is now checked after EVERY move (previously only when the
+    // move triggered an animation, so a no-match final move could hang forever)
+    if (!hasValidMoves(newCells, tray)) {
+      setTimeout(() => get().checkGameOver(), 800);
+    }
 
     // Save
     setTimeout(() => saveGame(get()), 100);
@@ -200,10 +220,14 @@ export const useGameStore = create<GameStore>((set, get) => ({
     if (state.phase !== 'playing') return;
 
     if (piece) {
-      const placements = getValidPlacements(state.board.cells, piece, BOARD_RADIUS);
-      set({ selectedPiece: piece, validPlacements: placements });
+      const placements = getValidPlacements(state.board.cells, piece);
+      // Highlight existing 3-4 sized groups in the piece's color as a
+      // "one piece away from a match" hint
+      const nearMiss = findAllGroups(state.board.cells)
+        .filter(g => g.cells.length >= MIN_MATCH - 2 && g.cells.length < MIN_MATCH && g.color === piece.color);
+      set({ selectedPiece: piece, validPlacements: placements, nearMissGroups: nearMiss });
     } else {
-      set({ selectedPiece: null, validPlacements: [], hoveredHex: null });
+      set({ selectedPiece: null, validPlacements: [], hoveredHex: null, previewGroups: [], nearMissGroups: [] });
     }
   },
 
@@ -217,7 +241,16 @@ export const useGameStore = create<GameStore>((set, get) => ({
   },
 
   updateHover: (hex) => {
-    set({ hoveredHex: hex });
+    const state = get();
+    if (!hex || !state.selectedPiece) {
+      if (state.previewGroups.length || state.hoveredHex) {
+        set({ previewGroups: [], hoveredHex: hex ?? null });
+      }
+      return;
+    }
+    // Preview: would this placement clear a match? Show the reward BEFORE drop
+    const groups = previewMatches(state.board.cells, state.selectedPiece, hex);
+    set({ hoveredHex: hex, previewGroups: groups });
   },
 
   refreshTray: () => {
@@ -252,7 +285,8 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   checkGameOver: () => {
     const state = get();
-    if (!hasValidMoves(state.board.cells, state.tray, BOARD_RADIUS)) {
+    if (state.phase === 'gameover') return; // idempotent — don't re-record replay
+    if (!hasValidMoves(state.board.cells, state.tray)) {
       // End replay recording
       const replay = state.replayManager.endRecording(
         state.score,
@@ -267,6 +301,18 @@ export const useGameStore = create<GameStore>((set, get) => ({
         activeReplay: replay,
       });
       clearGame();
+    }
+  },
+
+  restartGame: () => {
+    clearGame();
+    get().initGame();
+  },
+
+  finishAnimation: () => {
+    const state = get();
+    if (state.phase === 'animating') {
+      set({ phase: 'playing' });
     }
   },
 
@@ -312,7 +358,7 @@ function loadGame(): {
     }
     const board: BoardState = { cells, radius: data.board.radius };
 
-    const tray: HexPiece[] = data.tray.map((p: any) => ({
+    const tray: HexPiece[] = data.tray.map((p: Omit<HexPiece, never>) => ({
       id: p.id, cells: p.cells, color: p.color, origin: p.origin,
     }));
 

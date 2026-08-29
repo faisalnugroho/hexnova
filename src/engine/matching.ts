@@ -1,4 +1,4 @@
-import type { CellColor, CellState } from './types';
+import type { CellColor, CellState, HexCoord, HexPiece } from './types';
 import {
   MIN_MATCH, hexKey, hexNeighbors,
 } from './types';
@@ -142,11 +142,8 @@ export function processBoardState(
   return { matches, hasPotentialChain };
 }
 
-// Scan newly placed cells and their neighbors for match potential
-export function scanForMatches(
-  cells: Map<string, CellState>,
-  _placedCells: CellState[],
-): MatchResult {
+// Scan the board for matches after a placement
+export function scanForMatches(cells: Map<string, CellState>): MatchResult {
   // Mark all cells as unmatched initially
   for (const [, cell] of cells) {
     cell.matched = false;
@@ -154,33 +151,59 @@ export function scanForMatches(
   }
 
   const allMatches = findMatches(cells);
-  let totalCleared = 0;
+  const totalCleared = allMatches.length > 0 ? clearMatches(cells, allMatches) : 0;
 
-  if (allMatches.length > 0) {
-    // Mark matched cells
-    allMatches.forEach((group, idx) => {
-      for (const cell of group.cells) {
-        cell.matched = true;
-        cell.matchId = idx;
-      }
-    });
-
-    totalCleared = clearMatches(cells, allMatches);
-
-    // Check for chain reactions
-    const chainResult = processBoardState(cells);
-    const comboLevel = chainResult.hasPotentialChain ? 1 : 0;
-
-    return {
-      groups: allMatches,
-      totalCleared,
-      comboLevel,
-    };
-  }
+  // Check for chain reactions
+  const chainResult = processBoardState(cells);
+  const comboLevel = chainResult.hasPotentialChain ? 1 : 0;
 
   return {
-    groups: [],
-    totalCleared: 0,
-    comboLevel: 0,
+    groups: allMatches,
+    totalCleared,
+    comboLevel,
   };
+}
+
+// Simulate placing a piece WITHOUT mutating the real board: returns the
+// connected same-color groups (size >= MIN_MATCH) that this placement
+// would create, so the UI can preview the reward before committing.
+export function previewMatches(
+  boardCells: Map<string, CellState>,
+  piece: HexPiece,
+  target: HexCoord,
+): MatchGroup[] {
+  const dq = target.q - piece.origin.q;
+  const dr = target.r - piece.origin.r;
+
+  // Build a simulated cell map with the piece placed on top
+  const sim = new Map<string, CellState>();
+  for (const [key, cell] of boardCells) {
+    sim.set(key, { ...cell });
+  }
+  for (const cell of piece.cells) {
+    const q = cell.q + dq;
+    const r = cell.r + dr;
+    const key = hexKey(q, r);
+    const existing = sim.get(key);
+    if (!existing || existing.color !== null) return []; // invalid placement
+    sim.set(key, { q, r, color: piece.color, matched: false, matchId: -1 });
+  }
+
+  // Find groups touching the newly placed cells
+  const seen = new Set<string>();
+  const groups: MatchGroup[] = [];
+  for (const cell of piece.cells) {
+    const q = cell.q + dq;
+    const r = cell.r + dr;
+    const start = sim.get(hexKey(q, r))!;
+    const key = hexKey(q, r);
+    if (seen.has(key)) continue;
+
+    const group = findConnectedGroup(sim, start);
+    for (const c of group) seen.add(hexKey(c.q, c.r));
+    if (group.length >= MIN_MATCH) {
+      groups.push({ cells: group, color: piece.color });
+    }
+  }
+  return groups;
 }
